@@ -1,0 +1,147 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --aq-bg: #f3efe7;
+  --aq-surface: #fcfbf8;
+  --aq-surface-muted: #f2eee6;
+  --aq-border: #e6e0d6;
+  --aq-ink: #171615;
+  --aq-ink-muted: #6f6a63;
+  --aq-sand: #eed2a5;
+  --aq-sky: #a6c5ed;
+  --aq-lavender: #c7a6ee;
+  --aq-terracotta: #e8b8a2;
+  --aq-orchid: #e8a4e0;
+  --aq-rose: #eea7b8;
+}
+
+html.lenis,
+html.lenis body {
+  height: auto;
+}
+
+.lenis.lenis-smooth {
+  scroll-behavior: auto !important;
+}
+
+.lenis.lenis-smooth [data-lenis-prevent] {
+  overscroll-behavior: contain;
+}
+
+.lenis.lenis-stopped {
+  overflow: hidden;
+}
+
+@layer base {
+  html,
+  body {
+    background-color: #070a0f;
+    color: #f3f4f6;
+    @apply antialiased selection:bg-[#38BDF8]/30 selection:text-[#F8FAFC];
+  }
+}
+
+/* Operational Console (/console) Dark Theme Overrides */
+.console-dark {
+  --aq-bg: #0b0e14;
+  --aq-surface: #131823;
+  --aq-surface-muted: #1b2231;
+  --aq-border: #252e42;
+  --aq-ink: #f1f3f7;
+  --aq-ink-muted: #9aa4b8;
+  background-color: #0b0e14 !important;
+  color: #f1f3f7 !important;
+}
+
+.console-dark [class~="bg-[#F3EFE7]"] {
+  background-color: #0b0e14 !important;
+}
+
+.console-dark [class~="bg-[#FCFBF8]"],
+.console-dark [class~="bg-[#FCFBF8]/95"] {
+  background-color: #131823 !important;
+}
+
+.console-dark [class*="bg-[#F7F4EE]"] {
+  background-color: #1a2130 !important;
+}
+
+.console-dark [class~="bg-[#F2EEE6]"] {
+  background-color: #1f2738 !important;
+}
+
+.console-dark [class*="border-[#E6E0D6]"],
+.console-dark [class*="border-[#ECE7DE]"],
+.console-dark [class*="border-[#EFECE4]"],
+.console-dark [class*="border-[#DFD8CC]"],
+.console-dark [class*="border-[#D8D0C3]"] {
+  border-color: #252e42 !important;
+}
+
+.console-dark [class*="divide-[#EFECE4]"] > :not([hidden]) ~ :not([hidden]) {
+  border-color: #252e42 !important;
+}
+
+.console-dark [class~="text-[#171615]"] {
+  color: #f1f3f7 !important;
+}
+
+.console-dark [class~="text-[#6F6A63]"] {
+  color: #9aa4b8 !important;
+}
+
+.console-dark [class~="bg-[#171615]"] {
+  background-color: #263147 !important;
+  color: #f1f3f7 !important;
+}
+
+.console-dark [class~="bg-[#EEF6EF]"] {
+  background-color: rgba(47, 133, 90, 0.16) !important;
+  border-color: rgba(52, 211, 153, 0.3) !important;
+}
+
+.console-dark [class~="bg-[#EDF4FC]"] {
+  background-color: rgba(56, 189, 248, 0.14) !important;
+  border-color: rgba(56, 189, 248, 0.3) !important;
+}
+
+.console-dark [class~="bg-[#FCEEEF]"] {
+  background-color: rgba(244, 63, 94, 0.14) !important;
+  border-color: rgba(244, 63, 94, 0.3) !important;
+}
+
+.console-dark [class~="text-[#245A36]"] {
+  color: #6ee7b7 !important;
+}
+
+.console-dark [class~="text-[#234E82]"] {
+  color: #7dd3fc !important;
+}
+
+.console-dark [class~="text-[#8E2A35]"] {
+  color: #fda4af !important;
+}
+
+/* Preserve WCAG AAA dark ink inside pastel Bento tiles and pills in dark console mode */
+.console-dark [class~="bg-[#EED2A5]"],
+.console-dark [class~="bg-[#A6C5ED]"],
+.console-dark [class~="bg-[#C7A6EE]"],
+.console-dark [class~="bg-[#E8B8A2]"],
+.console-dark [class~="bg-[#E8A4E0]"],
+.console-dark [class~="bg-[#EEA7B8]"],
+.console-dark [class~="bg-[#EED2A5]"] *,
+.console-dark [class~="bg-[#A6C5ED]"] *,
+.console-dark [class~="bg-[#C7A6EE]"] *,
+.console-dark [class~="bg-[#E8B8A2]"] *,
+.console-dark [class~="bg-[#E8A4E0]"] *,
+.console-dark [class~="bg-[#EEA7B8]"] * {
+  color: #171615 !important;
+}
+
+.console-dark select {
+  background-color: #1b2231 !important;
+  color: #f1f3f7 !important;
+  border-color: #2f3a52 !important;
+}

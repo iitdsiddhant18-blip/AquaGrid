@@ -1,0 +1,32 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Environment & secrets
+.env
+.env.local
+
+# Datasets & generated artifacts (keep raw/processed data out of Git)
+data/
+*.parquet
+
+# EPANET / WNTR scratch files
+*.rpt
+*.bin
+temp.inp
+
+# Node / Frontend (for later phases)
+node_modules/
+.next/
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

@@ -1,0 +1,141 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: aquagrid-postgres
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-aquagrid}
+      POSTGRES_USER: ${POSTGRES_USER:-aquagrid}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-aquagrid_dev_pass}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - aquagrid_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-aquagrid} -d ${POSTGRES_DB:-aquagrid}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - aquagrid-net
+
+  rabbitmq:
+    image: rabbitmq:3.13-management-alpine
+    container_name: aquagrid-rabbitmq
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-aquagrid}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:-aquagrid_dev_pass}
+    ports:
+      - "${RABBITMQ_PORT:-5672}:5672"
+      - "${RABBITMQ_MGMT_PORT:-15672}:15672"
+    volumes:
+      - aquagrid_rabbitmq:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+    networks:
+      - aquagrid-net
+
+  ingestion:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: aquagrid-backend:latest
+    container_name: aquagrid-ingestion
+    command: ["uvicorn", "src.services.ingestion_app:get_app", "--factory", "--host", "0.0.0.0", "--port", "8001"]
+    env_file:
+      - .env
+    environment:
+      POSTGRES_HOST: postgres
+      RABBITMQ_HOST: rabbitmq
+      INGESTION_BASE_URL: http://ingestion:8001
+      DETECTION_BASE_URL: http://detection:8002
+      ALERTING_BASE_URL: http://alerting:8003
+    ports:
+      - "${INGESTION_PORT:-8001}:8001"
+    volumes:
+      - ./data:/app/data:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+    networks:
+      - aquagrid-net
+
+  detection:
+    image: aquagrid-backend:latest
+    container_name: aquagrid-detection
+    command: ["uvicorn", "src.services.detection_app:get_app", "--factory", "--host", "0.0.0.0", "--port", "8002"]
+    env_file:
+      - .env
+    environment:
+      POSTGRES_HOST: postgres
+      RABBITMQ_HOST: rabbitmq
+      INGESTION_BASE_URL: http://ingestion:8001
+      DETECTION_BASE_URL: http://detection:8002
+      ALERTING_BASE_URL: http://alerting:8003
+    ports:
+      - "${DETECTION_PORT:-8002}:8002"
+    volumes:
+      - ./data:/app/data:ro
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+      ingestion:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8002/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 15
+      start_period: 30s
+    networks:
+      - aquagrid-net
+
+  alerting:
+    image: aquagrid-backend:latest
+    container_name: aquagrid-alerting
+    command: ["uvicorn", "src.services.alerting_app:get_app", "--factory", "--host", "0.0.0.0", "--port", "8003"]
+    env_file:
+      - .env
+    environment:
+      POSTGRES_HOST: postgres
+      RABBITMQ_HOST: rabbitmq
+      INGESTION_BASE_URL: http://ingestion:8001
+      DETECTION_BASE_URL: http://detection:8002
+      ALERTING_BASE_URL: http://alerting:8003
+    ports:
+      - "${ALERTING_PORT:-8003}:8003"
+    volumes:
+      - ./data:/app/data:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      detection:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8003/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    networks:
+      - aquagrid-net
+
+volumes:
+  aquagrid_pgdata:
+  aquagrid_rabbitmq:
+
+networks:
+  aquagrid-net:
+    driver: bridge

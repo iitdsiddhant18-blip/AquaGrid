@@ -1,0 +1,47 @@
+services:
+  postgres:
+    restart: unless-stopped
+    ports: !reset []
+
+  rabbitmq:
+    restart: unless-stopped
+    ports: !reset []
+
+  ingestion:
+    restart: unless-stopped
+    ports: !reset []
+
+  detection:
+    restart: unless-stopped
+    ports: !reset []
+
+  alerting:
+    restart: unless-stopped
+    ports: !reset []
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: aquagrid-caddy
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      API_DOMAIN: ${API_DOMAIN:-localhost}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - aquagrid_caddy_data:/data
+      - aquagrid_caddy_config:/config
+    depends_on:
+      ingestion:
+        condition: service_healthy
+      detection:
+        condition: service_healthy
+      alerting:
+        condition: service_healthy
+    networks:
+      - aquagrid-net
+
+volumes:
+  aquagrid_caddy_data:
+  aquagrid_caddy_config:

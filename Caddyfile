@@ -1,0 +1,17 @@
+{$API_DOMAIN} {
+    encode gzip
+
+    handle_path /svc/ingestion/* {
+        reverse_proxy ingestion:8001
+    }
+
+    handle_path /svc/detection/* {
+        reverse_proxy detection:8002
+    }
+
+    handle_path /svc/alerting/* {
+        reverse_proxy alerting:8003
+    }
+
+    respond / "AquaGrid API Gateway OK" 200
+}
