@@ -120,7 +120,7 @@ export default function ScorecardPanel({ onInspectLinkOnMap }: ScorecardPanelPro
         <div className="border-b border-[#EFECE4] px-5 py-3.5">
           <h2 className="text-sm font-bold text-[#171615]">Detector Comparison</h2>
         </div>
-        <div className="overflow-x-auto">
+        <div className="no-scrollbar overflow-x-auto">
           <table className="w-full text-left font-mono text-xs">
             <thead className="border-b border-[#EFECE4] bg-[#F7F4EE] text-[11px] text-[#6F6A63]">
               <tr>
@@ -190,7 +190,7 @@ export default function ScorecardPanel({ onInspectLinkOnMap }: ScorecardPanelPro
             </span>
           </div>
 
-          <div data-lenis-prevent className="max-h-[420px] overflow-auto">
+          <div data-lenis-prevent className="no-scrollbar max-h-[420px] overflow-auto">
             <table className="w-full text-left font-mono text-xs">
               <thead className="sticky top-0 border-b border-[#EFECE4] bg-[#F7F4EE] text-[11px] text-[#6F6A63]">
                 <tr>

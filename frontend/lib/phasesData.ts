@@ -97,7 +97,7 @@ export const BUILD_PHASES: BuildPhaseItem[] = [
     subtitle: "Render 785-node canvas maps, charts, scorecards, and live tamper controls",
     shellPath: "~/aquagrid/phase-05",
     command: "npm run typecheck && npm test && npm run build",
-    statusTag: "83 backend + 24 UI tests",
+    statusTag: "86 backend + 33 UI tests",
     accentHex: "#F472B6",
     terminalLines: [
       { kind: "info", text: "[canvas] HiDPI HTML5 map :: 785 nodes, 909 pipes, 3 live diagnostic layers" },

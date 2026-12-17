@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from typing import Any
 
 import networkx as nx
 import numpy as np
 from scipy import sparse
 from scipy.sparse.linalg import spsolve
+
+from src.detection.resilience import DynamicLaplacianResilience
 
 
 @dataclass(frozen=True)
@@ -56,6 +59,8 @@ class GraphHarmonicInterpolator:
                     "harmonic Laplacian system is singular."
                 )
 
+        self.graph = graph
+        self._resilience: DynamicLaplacianResilience | None = None
         self.sensor_nodes: list[str] = sensor_list
         self.node_ids: list[str] = sorted(graph.nodes)
         self.node_to_idx: dict[str, int] = {nid: idx for idx, nid in enumerate(self.node_ids)}
@@ -173,3 +178,42 @@ class GraphHarmonicInterpolator:
                 raise ValueError(f"Expected {len(self.sensor_nodes)} sensors, got {arr.shape[1]}")
             return (arr @ self.edge_operator.T).astype(np.float32)
         raise ValueError(f"sensor_residuals must be 1D or 2D, got shape {arr.shape}")
+
+    @property
+    def sensor_ids(self) -> list[str]:
+        return self.sensor_nodes
+
+    def _get_resilience(self) -> DynamicLaplacianResilience:
+        if self._resilience is None:
+            self._resilience = DynamicLaplacianResilience(
+                graph=self.graph,
+                all_sensor_ids=self.sensor_nodes,
+                node_order=self.node_ids,
+                edge_order=[(rec.u, rec.v, rec.link_id) for rec in self.edges],
+            )
+        return self._resilience
+
+    def interpolate_partial(
+        self,
+        sensor_values: Mapping[str, float],
+        min_sensors: int = 1,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Harmonic interpolation from any valid subset of active sensors."""
+        return self._get_resilience().interpolate_partial(
+            sensor_values=sensor_values,
+            min_sensors=min_sensors,
+        )
+
+    def compute_observability_report(
+        self,
+        dropped_sensors: Iterable[str],
+        min_sensors: int = 1,
+    ) -> dict[str, Any]:
+        """Report edge observability impact when sensors are offline or quarantined."""
+        return self._get_resilience().compute_observability_report(
+            dropped_sensors=dropped_sensors,
+            min_sensors=min_sensors,
+        )
+
+
+HarmonicInterpolator = GraphHarmonicInterpolator

@@ -1,8 +1,18 @@
 "use client";
 
 import { useEffect, useRef } from "react";
-import Link from "next/link";
-import { ArrowDown, ArrowUpRight, ShieldCheck } from "lucide-react";
+import { ArrowDown } from "lucide-react";
+import type {
+  EvaluationReport,
+  NetworkTopology,
+  TamperScenarioInfo,
+} from "@/lib/types";
+
+interface UndergroundNetworkHeroProps {
+  topology: NetworkTopology | null;
+  evaluation: EvaluationReport | null;
+  scenarios: TamperScenarioInfo[];
+}
 
 interface PipeNode {
   x: number;
@@ -20,7 +30,7 @@ interface PipeSegment {
 }
 
 const HERO_NODES: PipeNode[] = [
-  { x: 0.08, y: 0.34, isDepot: true, label: "DEPOT n1" },
+  { x: 0.08, y: 0.34, isDepot: true, label: "DEPOT" },
   { x: 0.24, y: 0.34, isSensor: true, label: "S-01" },
   { x: 0.42, y: 0.36 },
   { x: 0.62, y: 0.34, isSensor: true, label: "S-14" },
@@ -62,9 +72,15 @@ const HERO_PIPES: PipeSegment[] = [
   { a: 13, b: 14 },
 ];
 
-export default function UndergroundNetworkHero() {
+export default function UndergroundNetworkHero({
+  topology,
+  evaluation,
+  scenarios,
+}: UndergroundNetworkHeroProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+
+  const depotLabel = topology ? `DEPOT ${topology.depot_node_id}` : "DEPOT";
 
   useEffect(() => {
     const container = containerRef.current;
@@ -98,7 +114,6 @@ export default function UndergroundNetworkHero() {
       ctx.save();
       ctx.scale(dpr, dpr);
 
-      // 1. Subterranean strata backdrop
       const skyLineY = Math.round(height * 0.16);
       ctx.fillStyle = "#090D15";
       ctx.fillRect(0, 0, width, height);
@@ -110,7 +125,6 @@ export default function UndergroundNetworkHero() {
       ctx.fillStyle = earthGrad;
       ctx.fillRect(0, skyLineY, width, height - skyLineY);
 
-      // Subtle engineering coordinate grid underground
       ctx.strokeStyle = "rgba(148, 163, 184, 0.06)";
       ctx.lineWidth = 1;
       ctx.beginPath();
@@ -124,7 +138,6 @@ export default function UndergroundNetworkHero() {
       }
       ctx.stroke();
 
-      // Ground surface datum line + street silhouette markers
       ctx.strokeStyle = "rgba(56, 189, 248, 0.35)";
       ctx.lineWidth = 1.5;
       ctx.beginPath();
@@ -137,7 +150,6 @@ export default function UndergroundNetworkHero() {
       ctx.fillText("SURFACE GRADE · 0.0 m", 16, skyLineY - 8);
       ctx.fillText("SUBTERRANEAN DISTRIBUTION LAYER · -2.4 m", 16, skyLineY + 18);
 
-      // 2. Buried pipe conduits
       const tSec = reducedMotion ? 2.4 : ms / 1000;
       const toPx = (n: PipeNode): [number, number] => [n.x * width, n.y * height];
 
@@ -146,7 +158,6 @@ export default function UndergroundNetworkHero() {
         const [x1, y1] = toPx(HERO_NODES[pipe.a]);
         const [x2, y2] = toPx(HERO_NODES[pipe.b]);
 
-        // Outer conduit casing
         ctx.strokeStyle = pipe.isLeak
           ? "rgba(244, 63, 94, 0.25)"
           : pipe.isRoute
@@ -159,7 +170,6 @@ export default function UndergroundNetworkHero() {
         ctx.lineTo(x2, y2);
         ctx.stroke();
 
-        // Inner pressurized pipe line
         ctx.strokeStyle = pipe.isLeak
           ? "#F43F5E"
           : pipe.isRoute
@@ -171,7 +181,6 @@ export default function UndergroundNetworkHero() {
         ctx.lineTo(x2, y2);
         ctx.stroke();
 
-        // Animated laminar water-flow packets
         const speed = pipe.isLeak ? 0.42 : 0.26;
         const phase = (tSec * speed + i * 0.17) % 1;
         const fx = x1 + (x2 - x1) * phase;
@@ -183,7 +192,6 @@ export default function UndergroundNetworkHero() {
         ctx.fill();
       }
 
-      // 3. Animated underground leak pressure-drop wave & localization lock on pipe p497
       const leakPipe = HERO_PIPES.find((p) => p.isLeak);
       if (leakPipe) {
         const [ax, ay] = toPx(HERO_NODES[leakPipe.a]);
@@ -207,9 +215,9 @@ export default function UndergroundNetworkHero() {
         ctx.arc(lx, ly, 5, 0, Math.PI * 2);
         ctx.fill();
 
-        const badgeText = "ANOMALY LOCK · PIPE p497 · z = 12.55";
+        const schematicTag = "PRESSURE RESIDUAL SIGNATURE";
         ctx.font = "600 10px ui-monospace, SFMono-Regular, monospace";
-        const bw = ctx.measureText(badgeText).width + 16;
+        const bw = ctx.measureText(schematicTag).width + 16;
         const bxPos = Math.min(width - bw - 12, Math.max(12, lx - bw / 2));
         const byPos = ly - 32;
         ctx.fillStyle = "rgba(15, 23, 36, 0.92)";
@@ -218,10 +226,9 @@ export default function UndergroundNetworkHero() {
         ctx.fillRect(bxPos, byPos, bw, 20);
         ctx.strokeRect(bxPos, byPos, bw, 20);
         ctx.fillStyle = "#FECDD3";
-        ctx.fillText(badgeText, bxPos + 8, byPos + 13);
+        ctx.fillText(schematicTag, bxPos + 8, byPos + 13);
       }
 
-      // 4. Junctions, sensor rings & repair depot
       for (const node of HERO_NODES) {
         const [nx, ny] = toPx(node);
         if (node.isDepot) {
@@ -231,7 +238,7 @@ export default function UndergroundNetworkHero() {
           ctx.fill();
           ctx.font = "600 10px ui-monospace, SFMono-Regular, monospace";
           ctx.fillStyle = "#6EE7B7";
-          ctx.fillText(node.label ?? "DEPOT", nx - 6, ny - 12);
+          ctx.fillText(depotLabel, nx - 6, ny - 12);
         } else if (node.isSensor) {
           const pulseR = 6.5 + Math.sin(tSec * 2.5 + nx) * 1.5;
           ctx.strokeStyle = "rgba(56, 189, 248, 0.75)";
@@ -269,76 +276,77 @@ export default function UndergroundNetworkHero() {
       window.cancelAnimationFrame(rafId);
       observer.disconnect();
     };
-  }, []);
+  }, [depotLabel]);
+
+  const recallPct = evaluation
+    ? `${(evaluation.benchmark_2019_comparison.adaptive_edge_residual.recall_tpr * 100).toFixed(2)}%`
+    : "—";
 
   return (
     <section
       id="subterranean-grid"
       className="relative overflow-hidden border-b border-white/[0.07] bg-[#070A0F]"
     >
-      {/* Subtle atmospheric top glow */}
       <div
         aria-hidden="true"
         className="pointer-events-none absolute inset-x-0 -top-32 h-80 bg-[radial-gradient(ellipse_at_top,rgba(56,189,248,0.14),transparent_65%)]"
       />
 
       <div className="mx-auto grid max-w-[1380px] grid-cols-1 items-center gap-10 px-5 pb-16 pt-12 sm:px-8 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)] lg:pb-24 lg:pt-20">
-        {/* Left Editorial Headline */}
         <div className="space-y-6">
-          <div className="inline-flex items-center gap-2 rounded-full border border-[#38BDF8]/30 bg-[#38BDF8]/10 px-3.5 py-1 font-mono text-[11px] font-medium text-[#BAE6FD]">
-            <ShieldCheck className="h-3.5 w-3.5 text-[#38BDF8]"/>
-            BattLeDIM L-Town Benchmark · 33 Sparse Sensors
-          </div>
-
           <h1 className="text-4xl font-bold leading-[1.08] tracking-tight text-[#F8FAFC] sm:text-5xl lg:text-[54px]">
             Pinpoint Hidden Leaks Beneath Every Street.
           </h1>
 
           <p className="max-w-xl text-base leading-relaxed text-[#94A3B8]">
             AquaGrid turns sparse municipal pressure readings into full-network hydraulic
-            visibility — isolating buried pipe bursts with weighted graph residuals, dispatching
-            crews along shortest paths, and blocking tampered telemetry before it reaches operators.
+            visibility — isolating buried pipe bursts with weighted graph residuals, routing
+            field crews along shortest paths, and blocking tampered telemetry at the edge.
           </p>
 
-          {/* Verified Headline Metrics Strip */}
           <dl className="grid grid-cols-3 gap-4 border-y border-white/[0.08] py-4 font-mono">
             <div>
-              <dt className="text-[11px] text-[#7D899D]">Pipe Graph</dt>
-              <dd className="mt-1 text-lg font-bold tabular-nums text-[#F8FAFC]">785 / 909</dd>
+              <dt className="text-[11px] text-[#7D899D]">Graph Topology</dt>
+              <dd className="mt-1 text-lg font-bold tabular-nums text-[#F8FAFC]">
+                {topology ? `${topology.num_nodes} / ${topology.num_edges}` : "—"}
+              </dd>
             </div>
             <div>
-              <dt className="text-[11px] text-[#7D899D]">2019 Recall</dt>
-              <dd className="mt-1 text-lg font-bold tabular-nums text-[#34D399]">86.96%</dd>
+              <dt className="text-[11px] text-[#7D899D]">2019 Blind Recall</dt>
+              <dd className="mt-1 text-lg font-bold tabular-nums text-[#34D399]">{recallPct}</dd>
             </div>
             <div>
-              <dt className="text-[11px] text-[#7D899D]">Tamper Defense</dt>
-              <dd className="mt-1 text-lg font-bold tabular-nums text-[#38BDF8]">7 / 7 Caught</dd>
+              <dt className="text-[11px] text-[#7D899D]">Tamper Guards</dt>
+              <dd className="mt-1 text-lg font-bold tabular-nums text-[#38BDF8]">
+                {scenarios.length > 0 ? `${scenarios.length} Vectors` : "—"}
+              </dd>
             </div>
           </dl>
 
           <div className="flex flex-wrap items-center gap-3 pt-1">
-            <Link className="inline-flex items-center gap-2 rounded-full bg-[#F8FAFC] px-6 py-3 text-xs font-bold text-[#070A0F] transition hover:bg-[#E2E8F0]" href="/console">
-              Launch Operations Console
-              <ArrowUpRight className="h-4 w-4"/>
-            </Link>
-
             <a
               href="#build-pipeline"
+              className="inline-flex items-center gap-2 rounded-full bg-[#F8FAFC] px-6 py-3 text-xs font-bold text-[#070A0F] transition hover:bg-[#E2E8F0]"
+            >
+              Trace Five-Phase Build
+              <ArrowDown className="h-3.5 w-3.5"/>
+            </a>
+
+            <a
+              href="#system-scope"
               className="inline-flex items-center gap-2 rounded-full border border-white/15 bg-white/[0.03] px-5 py-3 text-xs font-semibold text-[#CBD5E1] transition hover:border-white/30 hover:text-[#F8FAFC]"
             >
-              Inspect Five-Phase Build
-              <ArrowDown className="h-3.5 w-3.5"/>
+              System Scope
             </a>
           </div>
         </div>
 
-        {/* Right Live Underground Water Network Canvas */}
         <div
           ref={containerRef}
           className="relative overflow-hidden rounded-[24px] border border-white/[0.10] bg-[#090D15] shadow-[0_24px_60px_rgba(0,0,0,0.55)]"
         >
           <div className="flex items-center justify-between border-b border-white/[0.08] bg-[#0D131F] px-4 py-2.5 font-mono text-[11px] text-[#94A3B8]">
-            <span className="font-semibold text-[#E2E8F0]">subterranean-grid.live</span>
+            <span className="font-semibold text-[#E2E8F0]">subsurface-network</span>
             <div className="flex items-center gap-4 text-[10px]">
               <span className="inline-flex items-center gap-1.5">
                 <span className="h-2 w-2 rounded-full bg-[#38BDF8]" />

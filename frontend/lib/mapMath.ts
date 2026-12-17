@@ -8,6 +8,18 @@ export interface ViewportTransform {
   maxY: number;
 }
 
+export interface CameraState {
+  zoom: number;
+  panX: number;
+  panY: number;
+}
+
+export const DEFAULT_CAMERA: CameraState = {
+  zoom: 1,
+  panX: 0,
+  panY: 0,
+};
+
 export function computeViewportTransform(
   bounds: NetworkBounds,
   width: number,
@@ -35,7 +47,7 @@ export function computeViewportTransform(
   };
 }
 
-/** Convert EPANET world coordinates (Y up) to Canvas screen pixels (Y down). */
+/** Convert EPANET world coordinates (Y up) to base fitted Canvas screen pixels (Y down). */
 export function worldToScreen(
   x: number,
   y: number,
@@ -44,6 +56,72 @@ export function worldToScreen(
   const sx = vp.offsetX + (x - vp.minX) * vp.scale;
   const sy = vp.offsetY + (vp.maxY - y) * vp.scale;
   return [sx, sy];
+}
+
+/** Apply camera zoom and pan to a base fitted screen point. */
+export function applyCameraTransform(
+  baseX: number,
+  baseY: number,
+  camera: CameraState
+): [number, number] {
+  return [baseX * camera.zoom + camera.panX, baseY * camera.zoom + camera.panY];
+}
+
+/** Invert camera zoom/pan from display screen pixel back to base fitted Canvas coordinates. */
+export function invertCameraTransform(
+  screenX: number,
+  screenY: number,
+  camera: CameraState
+): [number, number] {
+  const safeZoom = Math.max(camera.zoom, 1e-6);
+  return [(screenX - camera.panX) / safeZoom, (screenY - camera.panY) / safeZoom];
+}
+
+/** Keep pan offsets bounded so the map can never be dragged completely out of view. */
+export function clampCameraPan(
+  camera: CameraState,
+  width: number,
+  height: number
+): CameraState {
+  if (camera.zoom <= 1.001) {
+    return { zoom: 1, panX: 0, panY: 0 };
+  }
+  const marginX = width * 0.35;
+  const marginY = height * 0.35;
+  const minPanX = width * (1 - camera.zoom) - marginX;
+  const maxPanX = marginX;
+  const minPanY = height * (1 - camera.zoom) - marginY;
+  const maxPanY = marginY;
+
+  return {
+    zoom: camera.zoom,
+    panX: Math.max(minPanX, Math.min(maxPanX, camera.panX)),
+    panY: Math.max(minPanY, Math.min(maxPanY, camera.panY)),
+  };
+}
+
+/** Smooth Google Maps-style zoom anchored precisely under the mouse cursor (cursorX, cursorY). */
+export function zoomCameraAtPoint(
+  camera: CameraState,
+  cursorX: number,
+  cursorY: number,
+  zoomFactor: number,
+  width: number,
+  height: number,
+  minZoom = 1,
+  maxZoom = 8
+): CameraState {
+  if (!Number.isFinite(zoomFactor) || zoomFactor <= 0) {
+    throw new Error(`zoomFactor must be positive and finite, got ${zoomFactor}`);
+  }
+  const nextZoom = Math.max(minZoom, Math.min(maxZoom, camera.zoom * zoomFactor));
+  if (nextZoom <= minZoom + 0.001) {
+    return { zoom: minZoom, panX: 0, panY: 0 };
+  }
+  const [baseX, baseY] = invertCameraTransform(cursorX, cursorY, camera);
+  const nextPanX = cursorX - baseX * nextZoom;
+  const nextPanY = cursorY - baseY * nextZoom;
+  return clampCameraPan({ zoom: nextZoom, panX: nextPanX, panY: nextPanY }, width, height);
 }
 
 /** Exact Euclidean distance from point (px, py) to line segment (x1, y1)-(x2, y2). */
@@ -93,11 +171,13 @@ export function findNearestEdge(
 
 export function buildScreenCoordMap(
   nodes: NetworkNode[],
-  vp: ViewportTransform
+  vp: ViewportTransform,
+  camera: CameraState = DEFAULT_CAMERA
 ): Map<string, [number, number]> {
   const map = new Map<string, [number, number]>();
   for (const node of nodes) {
-    map.set(node.id, worldToScreen(node.x, node.y, vp));
+    const [bx, by] = worldToScreen(node.x, node.y, vp);
+    map.set(node.id, applyCameraTransform(bx, by, camera));
   }
   return map;
 }

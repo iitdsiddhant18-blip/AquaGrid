@@ -3,11 +3,13 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Compass, Layers, RefreshCw, X } from "lucide-react";
 import AlertSidebar from "@/components/AlertSidebar";
+import IsolationImpactCard from "@/components/IsolationImpactCard";
 import LTownCanvasMap from "@/components/LTownCanvasMap";
 import LiveChartsPanel from "@/components/LiveChartsPanel";
 import OverviewBento from "@/components/OverviewBento";
 import ScorecardPanel from "@/components/ScorecardPanel";
 import SecurityPanel from "@/components/SecurityPanel";
+import SimulationLabPanel from "@/components/SimulationLabPanel";
 import TopBar from "@/components/TopBar";
 import {
   acknowledgeAlert,
@@ -217,6 +219,30 @@ export default function DashboardShell() {
     }
   };
 
+  const handleReplayScenario = async (scenarioLinkId: string) => {
+    setErrorMsg(null);
+    setBanner(null);
+    setFrameHistory([]);
+    setActiveTab("live");
+    setReplaying(true);
+    try {
+      const res = await triggerBurstReplay({ scenario_link_id: scenarioLinkId });
+      if (!res.started) {
+        setBanner(res.reason ?? "Replay is already running.");
+      } else {
+        setBanner(
+          `Streaming ${res.limit ?? 80} frames for 2019 burst ${scenarioLinkId} (step ${res.start_step ?? 0}).`
+        );
+      }
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : `Failed to replay burst ${scenarioLinkId}.`
+      );
+    } finally {
+      setTimeout(() => setReplaying(false), 3500);
+    }
+  };
+
   return (
     <div
       className={`min-h-screen bg-[#F3EFE7] text-[#171615] transition-colors duration-200 ${
@@ -361,6 +387,8 @@ export default function DashboardShell() {
               />
             </section>
 
+            <IsolationImpactCard linkId={highlightedLinkId} />
+
             <LiveChartsPanel history={frameHistory} darkMode={darkMode} />
           </>
         )}
@@ -370,6 +398,16 @@ export default function DashboardShell() {
         )}
 
         {activeTab === "security" && <SecurityPanel sensorIds={sensorIds} />}
+
+        {activeTab === "simulation" && (
+          <SimulationLabPanel
+            topology={topology}
+            sensorIds={sensorIds}
+            replaying={replaying}
+            onInspectLinkOnMap={handleInspectLinkOnMap}
+            onReplayScenario={(linkId) => void handleReplayScenario(linkId)}
+          />
+        )}
       </main>
     </div>
   );

@@ -108,7 +108,7 @@ export default function AlertSidebar({
         ) : (
           <div
             data-lenis-prevent
-            className="max-h-[430px] space-y-2.5 overflow-y-auto pr-1"
+            className="no-scrollbar max-h-[430px] space-y-2.5 overflow-y-auto pr-1"
           >
             {alerts.map((alert) => {
               const selected = alert.id === selectedAlertId;

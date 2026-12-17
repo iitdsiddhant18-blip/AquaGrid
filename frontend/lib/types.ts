@@ -1,5 +1,5 @@
 export type MapLayer = "evidence" | "residual" | "pressure";
-export type DashboardTab = "overview" | "live" | "scorecard" | "security";
+export type DashboardTab = "overview" | "live" | "scorecard" | "security" | "simulation";
 
 export interface NetworkNode {
   id: string;
@@ -234,3 +234,100 @@ export type WsEvent =
   | { type: "telemetry_frame"; data: LiveFrame }
   | { type: "leak_alert"; data: LeakAlert }
   | { type: "alert_acknowledged"; data: LeakAlert };
+
+export interface ObservabilityReport {
+  total_sensors: number;
+  active_sensor_count: number;
+  dropped_sensor_count: number;
+  active_sensors: string[];
+  dropped_sensors: string[];
+  baseline_observable_edge_count: number;
+  observable_edge_count: number;
+  newly_blind_edge_count: number;
+  newly_blind_link_ids: string[];
+  observability_ratio: number;
+  degraded_mode: boolean;
+}
+
+export interface ValveIsolationPlan {
+  target_link_id: string;
+  target_endpoints: [string, string];
+  target_pipe_length_m: number;
+  shutoff_junctions: string[];
+  nearby_network_valves: string[];
+  closed_adjacent_link_ids: string[];
+  is_hydraulic_bridge: boolean;
+  bridge_downstream_junction_count: number;
+  affected_junction_ids: string[];
+  affected_junction_count: number;
+  isolated_pipe_length_m: number;
+  percent_network_affected: number;
+}
+
+export interface NRWLossEstimate {
+  pressure_head_m: number;
+  leak_diameter_mm: number;
+  discharge_coeff: number;
+  elapsed_hours: number;
+  tariff_inr_per_m3: number;
+  flow_rate_m3_per_hr: number;
+  flow_rate_l_per_min: number;
+  estimated_volume_lost_m3: number;
+  estimated_volume_lost_liters: number;
+  estimated_cost_per_hr_inr: number;
+  estimated_total_cost_inr: number;
+}
+
+export interface LeakImpactResponse {
+  link_id: string;
+  pressure_source: "live_frame" | "user_param" | "nominal_default";
+  isolation: ValveIsolationPlan;
+  nrw_loss: NRWLossEstimate;
+}
+
+export interface BurstScenario {
+  true_link_id: string;
+  flagged_link_id: string;
+  leak_type: string;
+  leak_start_time: string;
+  started_in_eval_year: boolean;
+  distance_m: number;
+  delay_in_eval_year_hours: number;
+  start_step: number;
+  recommended_limit: number;
+}
+
+export interface BurstCatalogResponse {
+  count: number;
+  scenarios: BurstScenario[];
+}
+
+export interface WhatIfRequest {
+  link_id: string;
+  leak_diameter_mm: number;
+  duration_hours: number;
+  leak_onset_hour: number;
+  tariff_inr_per_m3: number;
+  stream_to_pipeline: boolean;
+}
+
+export interface WhatIfAffectedSensor {
+  sensor_id: string;
+  peak_pressure_drop_m: number;
+  min_pressure_m: number;
+}
+
+export interface WhatIfSummary {
+  link_id: string;
+  leak_diameter_mm: number;
+  duration_hours: number;
+  leak_onset_hour: number;
+  tariff_inr_per_m3: number;
+  peak_leak_rate_l_per_min: number;
+  total_leak_volume_m3: number;
+  estimated_cost_inr: number;
+  top_affected_sensors: WhatIfAffectedSensor[];
+  frame_count: number;
+  streamed_to_pipeline: boolean;
+  frames_streamed: number;
+}

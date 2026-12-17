@@ -6,16 +6,24 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel, Field
 
 from src.config import Settings, get_settings
 from src.detection.streaming import StreamingEdgeDetector
 from src.messaging.rabbitmq import (
+    InMemoryJsonPublisher,
     JsonQueuePublisher,
     RabbitMQJsonConsumer,
     RabbitMQJsonPublisher,
 )
+
+
+class QuarantineRequest(BaseModel):
+    quarantine: list[str] = Field(default_factory=list)
+    restore: list[str] = Field(default_factory=list)
+    restore_all: bool = False
 
 
 def create_detection_app(
@@ -23,22 +31,35 @@ def create_detection_app(
     detector: StreamingEdgeDetector | None = None,
     publisher: JsonQueuePublisher | None = None,
     enable_broker_consumer: bool = True,
+    enable_rabbitmq: bool = True,
 ) -> FastAPI:
     """Factory creating the Detection Microservice FastAPI app with optional test injection."""
+    if not enable_rabbitmq:
+        enable_broker_consumer = False
+
     cfg = settings or get_settings()
     stream_detector = detector or StreamingEdgeDetector.from_settings(cfg)
-    pub: JsonQueuePublisher = publisher or RabbitMQJsonPublisher(
-        amqp_url=cfg.rabbitmq_url,
-        queues=[cfg.rabbitmq_alerts_queue, cfg.rabbitmq_live_frames_queue],
-    )
+    if publisher is not None:
+        pub: JsonQueuePublisher = publisher
+    elif not enable_rabbitmq:
+        pub = InMemoryJsonPublisher()
+    else:
+        pub = RabbitMQJsonPublisher(
+            amqp_url=cfg.rabbitmq_url,
+            queues=[cfg.rabbitmq_alerts_queue, cfg.rabbitmq_live_frames_queue],
+        )
 
     async def handle_telemetry_message(message: dict[str, Any]) -> None:
+        quarantined = message.get("quarantined_sensors")
         result = stream_detector.process_frame(
             reading_timestamp=message["reading_timestamp"],
             pressures=message["pressures"],
+            quarantined_sensors=quarantined,
         )
-        await pub.publish_json(cfg.rabbitmq_live_frames_queue, result["frame"])
-        for alert in result["alerts"]:
+        frame = result.get("frame", result)
+        alerts = result.get("alerts", [])
+        await pub.publish_json(cfg.rabbitmq_live_frames_queue, frame)
+        for alert in alerts:
             await pub.publish_json(cfg.rabbitmq_alerts_queue, alert)
 
     consumer: RabbitMQJsonConsumer | None = (
@@ -99,6 +120,35 @@ def create_detection_app(
     async def reset_detector() -> dict[str, Any]:
         stream_detector.reset()
         return {"status": "reset", "detector": stream_detector.status_snapshot()}
+
+    @app.get("/api/v1/detector/observability")
+    async def get_observability(dropped: str | None = Query(default=None)) -> dict[str, Any]:
+        try:
+            if dropped is not None:
+                parsed = [s.strip() for s in dropped.split(",") if s.strip()]
+                return stream_detector.interpolator.compute_observability_report(
+                    parsed, min_sensors=1
+                )
+            return stream_detector.interpolator.compute_observability_report(
+                stream_detector.quarantined_sensors, min_sensors=1
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc))
+
+    @app.post("/api/v1/detector/quarantine")
+    async def update_quarantine(req: QuarantineRequest) -> dict[str, Any]:
+        try:
+            if req.restore_all:
+                stream_detector.restore_sensors()
+            if req.restore:
+                stream_detector.restore_sensors(req.restore)
+            if req.quarantine:
+                stream_detector.quarantine_sensors(req.quarantine)
+            return stream_detector.interpolator.compute_observability_report(
+                stream_detector.quarantined_sensors, min_sensors=1
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc))
 
     return app
 

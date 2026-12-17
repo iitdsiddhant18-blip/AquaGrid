@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
-from typing import Any, Literal
+from typing import Any, Callable, Literal
 from uuid import uuid4
 
 import pandas as pd
@@ -15,7 +16,11 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from src.config import Settings, get_settings
-from src.messaging.rabbitmq import RabbitMQTelemetryPublisher, TelemetryPublisher
+from src.messaging.rabbitmq import (
+    InMemoryTelemetryPublisher,
+    RabbitMQTelemetryPublisher,
+    TelemetryPublisher,
+)
 from src.security.schemas import (
     SignedTelemetryEnvelope,
     VerdictStatus,
@@ -32,7 +37,16 @@ from src.security.tamper_simulator import (
     make_valid_envelope,
 )
 from src.security.validator import TelemetrySecurityPipeline
-from src.storage.postgres import AuditRepository, PostgresRepository
+from src.simulation.whatif import (
+    load_2019_burst_catalog,
+    resolve_burst_scenario,
+    simulate_whatif_leak,
+)
+from src.storage.postgres import (
+    AuditRepository,
+    InMemoryAuditRepository,
+    PostgresRepository,
+)
 
 AUTH_VIOLATION_CODES = {
     ViolationCode.UNAUTHORIZED_GATEWAY,
@@ -58,6 +72,22 @@ class TamperDemoRequest(BaseModel):
     nonce_prefix: str = Field(default="tamper-demo", min_length=1, max_length=64)
 
 
+class ReplayBurstRequest(BaseModel):
+    scenario_link_id: str | None = Field(default=None)
+    start_step: int | None = Field(default=None, ge=0)
+    limit: int | None = Field(default=None, ge=1, le=2000)
+    tick_delay_sec: float | None = Field(default=None, ge=0.0, le=5.0)
+
+
+class WhatIfRequest(BaseModel):
+    link_id: str
+    leak_diameter_mm: float = Field(default=25.0, gt=0.0, le=500.0)
+    duration_hours: int = Field(default=4, ge=1, le=48)
+    leak_onset_hour: float = Field(default=1.0, ge=0.0)
+    tariff_inr_per_m3: float = Field(default=25.0, gt=0.0)
+    stream_to_pipeline: bool = False
+
+
 def load_registered_pressure_sensors(settings: Settings) -> list[str]:
     """Read the verified 33 L-Town pressure sensor IDs from the processed 2019 Parquet schema."""
     pq_path = settings.processed_dir_path / "scada_2019_pressures.parquet"
@@ -79,6 +109,8 @@ def create_ingestion_app(
     publisher: TelemetryPublisher | None = None,
     pipeline: TelemetrySecurityPipeline | None = None,
     expected_sensor_ids: Sequence[str] | None = None,
+    enable_rabbitmq: bool = True,
+    publish_hook: Callable[[dict[str, Any]], Any] | None = None,
 ) -> FastAPI:
     """Factory creating the Ingestion Service FastAPI app with optional test dependency injection."""
     cfg = settings or get_settings()
@@ -91,11 +123,42 @@ def create_ingestion_app(
         settings=cfg,
         expected_sensor_ids=sensor_ids,
     )
-    repo: AuditRepository = repository or PostgresRepository(cfg.postgres_dsn)
-    pub: TelemetryPublisher = publisher or RabbitMQTelemetryPublisher(
-        amqp_url=cfg.rabbitmq_url,
-        queue_name=cfg.rabbitmq_telemetry_queue,
-    )
+    if repository is not None:
+        repo: AuditRepository = repository
+    elif not enable_rabbitmq:
+        repo = InMemoryAuditRepository()
+    else:
+        repo = PostgresRepository(cfg.postgres_dsn)
+
+    if publisher is not None:
+        base_pub: TelemetryPublisher = publisher
+    elif not enable_rabbitmq:
+        base_pub = InMemoryTelemetryPublisher()
+    else:
+        base_pub = RabbitMQTelemetryPublisher(
+            amqp_url=cfg.rabbitmq_url,
+            queue_name=cfg.rabbitmq_telemetry_queue,
+        )
+
+    if publish_hook is not None:
+        class _HookedPublisher:
+            def __init__(self, inner: TelemetryPublisher, hook: Callable[[dict[str, Any]], Any]) -> None:
+                self.inner = inner
+                self.hook = hook
+
+            async def connect(self) -> None:
+                await self.inner.connect()
+
+            async def close(self) -> None:
+                await self.inner.close()
+
+            async def publish_telemetry(self, message: dict[str, Any]) -> None:
+                await self.inner.publish_telemetry(message)
+                self.hook(message)
+
+        pub: TelemetryPublisher = _HookedPublisher(base_pub, publish_hook)
+    else:
+        pub = base_pub
 
     state: dict[str, Any] = {
         "last_accepted_envelope": None,
@@ -164,6 +227,130 @@ def create_ingestion_app(
                 "queued": queued,
                 "verdict": verdict.model_dump(mode="json"),
             },
+        )
+
+    @app.post("/api/v1/telemetry/resilient")
+    async def ingest_telemetry_resilient(envelope: SignedTelemetryEnvelope) -> dict[str, Any]:
+        verdict = sec_pipeline.evaluate(envelope)
+        auth_failed = any(code in AUTH_VIOLATION_CODES for code in (v.code for v in verdict.violations))
+        if auth_failed or (verdict.status == VerdictStatus.REJECTED and not verdict.violations):
+            repo.record_verdict(verdict)
+            raise HTTPException(status_code=403, detail="Cryptographic authentication failed")
+
+        non_sensor_violations = [v for v in verdict.violations if not v.sensor_id]
+        if non_sensor_violations:
+            repo.record_verdict(verdict)
+            raise HTTPException(status_code=422, detail="Invalid telemetry payload structure")
+
+        bad_sensors = {v.sensor_id for v in verdict.violations if v.sensor_id}
+        raw_pressures = envelope.payload.pressures
+        healthy_pressures = {k: float(v) for k, v in raw_pressures.items() if k not in bad_sensors}
+
+        if len(healthy_pressures) < 25:
+            repo.record_verdict(verdict)
+            raise HTTPException(
+                status_code=422,
+                detail=f"Insufficient healthy sensors: {len(healthy_pressures)} < 25",
+            )
+
+        audit_id = repo.record_verdict(verdict)
+        degraded = len(bad_sensors) > 0
+        payload_to_publish: dict[str, Any] = {
+            "audit_id": audit_id,
+            "gateway_id": envelope.gateway_id,
+            "nonce": envelope.nonce,
+            "reading_timestamp": verdict.reading_timestamp.isoformat(),
+            "sent_at_utc": verdict.sent_at_utc.isoformat(),
+            "pressures": healthy_pressures,
+        }
+        if degraded:
+            payload_to_publish["quarantined_sensors"] = sorted(bad_sensors)
+
+        state["last_accepted_envelope"] = envelope
+        await pub.publish_telemetry(payload_to_publish)
+
+        return {
+            "accepted": True,
+            "degraded_mode": degraded,
+            "quarantined_sensors": sorted(bad_sensors),
+            "active_sensors": len(healthy_pressures),
+            "queued": True,
+        }
+
+    @app.get("/api/v1/replay/catalog")
+    async def get_replay_catalog() -> dict[str, Any]:
+        scenarios = load_2019_burst_catalog()
+        return {"count": len(scenarios), "scenarios": scenarios}
+
+    @app.post("/api/v1/replay/burst")
+    async def replay_burst(req: ReplayBurstRequest | None = None) -> dict[str, Any]:
+        body = req or ReplayBurstRequest()
+        if body.scenario_link_id is not None:
+            try:
+                scenario = resolve_burst_scenario(body.scenario_link_id)
+            except KeyError as exc:
+                raise HTTPException(status_code=404, detail=str(exc)) from exc
+            start_step = body.start_step if body.start_step is not None else scenario["start_step"]
+            limit = body.limit if body.limit is not None else scenario["recommended_limit"]
+        else:
+            start_step = cfg.burst_demo_start_step if body.start_step is None else body.start_step
+            limit = cfg.burst_demo_steps if body.limit is None else body.limit
+        delay = cfg.burst_demo_tick_delay_sec if body.tick_delay_sec is None else body.tick_delay_sec
+
+        return {
+            "started": True,
+            "scenario_link_id": body.scenario_link_id,
+            "start_step": start_step,
+            "limit": limit,
+            "tick_delay_sec": delay,
+        }
+
+    @app.post("/api/v1/simulate/whatif")
+    async def simulate_whatif(req: WhatIfRequest) -> dict[str, Any]:
+        try:
+            result = await asyncio.to_thread(
+                simulate_whatif_leak,
+                link_id=req.link_id,
+                leak_diameter_mm=req.leak_diameter_mm,
+                duration_hours=req.duration_hours,
+                leak_onset_hour=req.leak_onset_hour,
+                tariff_inr_per_m3=req.tariff_inr_per_m3,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+        frames_streamed = 0
+        if req.stream_to_pipeline:
+            from src.services.replayer import build_signed_packet
+            gateway = cfg.allowed_gateway_ids_list[0] if cfg.allowed_gateway_ids_list else "gw-ltown-01"
+            for frame in result.frames:
+                ts = str(frame.get("timestamp_utc", datetime.now(timezone.utc).isoformat()))
+                pressures = {k: float(v) for k, v in frame.get("pressures", {}).items()}
+                signed_pkt = build_signed_packet(
+                    pressures=pressures,
+                    gateway_id=gateway,
+                    secret=cfg.scada_hmac_secret,
+                    reading_timestamp=ts,
+                )
+                envelope = SignedTelemetryEnvelope.model_validate(signed_pkt)
+                verdict = sec_pipeline.evaluate(envelope)
+                audit_id = repo.record_verdict(verdict)
+                if verdict.is_accepted:
+                    await pub.publish_telemetry({
+                        "audit_id": audit_id,
+                        "gateway_id": envelope.gateway_id,
+                        "nonce": envelope.nonce,
+                        "reading_timestamp": verdict.reading_timestamp.isoformat(),
+                        "sent_at_utc": verdict.sent_at_utc.isoformat(),
+                        "pressures": pressures,
+                    })
+                    frames_streamed += 1
+
+        return result.to_summary_dict(
+            streamed_to_pipeline=req.stream_to_pipeline,
+            frames_streamed=frames_streamed,
         )
 
     @app.get("/api/v1/audit/logs")

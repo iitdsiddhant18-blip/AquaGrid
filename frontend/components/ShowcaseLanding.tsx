@@ -1,89 +1,181 @@
 "use client";
 
-import Link from "next/link";
-import { ArrowUpRight, Compass, Layers, ShieldAlert } from "lucide-react";
+import { useEffect, useState } from "react";
+import { BarChart3, Compass, ShieldAlert } from "lucide-react";
 import LandingHeader from "@/components/LandingHeader";
 import PhaseScrollTerminal from "@/components/PhaseScrollTerminal";
+import ShowcaseFooter from "@/components/ShowcaseFooter";
 import UndergroundNetworkHero from "@/components/UndergroundNetworkHero";
-
-const WORKSPACE_PILLARS = [
-  {
-    title: "Spatial Residual Localization",
-    detail:
-      "Inspect 785 junctions and 909 pipes across three diagnostic canvas layers with live WebSocket telemetry.",
-    icon: Layers,
-    accent: "text-[#38BDF8]",
-  },
-  {
-    title: "Shortest-Path Dispatch",
-    detail:
-      "Click any pipe or persisted leak alert to plot weighted Dijkstra crew paths and travel ETAs from depot n1.",
-    icon: Compass,
-    accent: "text-[#34D399]",
-  },
-  {
-    title: "Authenticated Telemetry Gate",
-    detail:
-      "Trigger all seven cryptographic, replay, range, spike, and flat-line tampering checks against live ingestion.",
-    icon: ShieldAlert,
-    accent: "text-[#F472B6]",
-  },
-];
+import {
+  fetchEvaluationReport,
+  fetchTamperScenarios,
+  fetchTopology,
+} from "@/lib/api";
+import type {
+  EvaluationReport,
+  NetworkTopology,
+  TamperScenarioInfo,
+} from "@/lib/types";
 
 export default function ShowcaseLanding() {
+  const [topology, setTopology] = useState<NetworkTopology | null>(null);
+  const [evaluation, setEvaluation] = useState<EvaluationReport | null>(null);
+  const [scenarios, setScenarios] = useState<TamperScenarioInfo[]>([]);
+
+  useEffect(() => {
+    let active = true;
+    const loadSummary = async () => {
+      const [topoRes, evalRes, scenRes] = await Promise.allSettled([
+        fetchTopology(),
+        fetchEvaluationReport(),
+        fetchTamperScenarios(),
+      ]);
+      if (!active) return;
+      if (topoRes.status === "fulfilled") setTopology(topoRes.value);
+      if (evalRes.status === "fulfilled") setEvaluation(evalRes.value);
+      if (scenRes.status === "fulfilled") setScenarios(scenRes.value);
+    };
+
+    void loadSummary();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const cmp = evaluation?.benchmark_2019_comparison;
+  const authReplayCount = scenarios.filter((s) => s.expected_status === "REJECTED").length;
+  const physicsSpoofCount = scenarios.filter((s) => s.expected_status === "FLAGGED_SPOOF").length;
+
   return (
     <div className="min-h-screen bg-[#070A0F] text-[#F8FAFC]">
       <LandingHeader/>
 
       <main>
-        <UndergroundNetworkHero/>
+        <UndergroundNetworkHero evaluation={evaluation} scenarios={scenarios} topology={topology} />
+
         <PhaseScrollTerminal/>
 
-        {/* Closing Workspace Entry Section */}
-        <section id="workspace-entry" className="bg-[#070A0F] py-20">
+        {/* Architectural Scope & Verified Benchmark Summary (Live console alerts stay in /console) */}
+        <section id="system-scope" className="bg-[#070A0F] py-20">
           <div className="mx-auto max-w-[1380px] px-5 sm:px-8">
-            <div className="rounded-[28px] border border-white/[0.10] bg-[#0D121C] p-8 sm:p-10">
-              <div className="flex flex-wrap items-end justify-between gap-6">
-                <div className="max-w-2xl">
-                  <p className="font-mono text-xs uppercase tracking-[0.18em] text-[#34D399]">
-                    Live Operations Workspace
-                  </p>
-                  <h2 className="mt-2 text-2xl font-bold tracking-tight text-[#F8FAFC] sm:text-3xl">
-                    Inspect Real L-Town Telemetry in Real Time
-                  </h2>
-                  <p className="mt-2 text-sm leading-relaxed text-[#94A3B8]">
-                    Step inside the full console to replay the January 2019 burst, switch between
-                    light and dark themes, audit blind benchmark scores, and verify security defenses.
-                  </p>
-                </div>
+            <div className="mb-8">
+              <p className="font-mono text-xs uppercase tracking-[0.18em] text-[#34D399]">
+                System Scope
+              </p>
+              <h2 className="mt-2 text-2xl font-bold tracking-tight text-[#F8FAFC] sm:text-3xl">
+                Hydraulic Coverage &amp; Verification
+              </h2>
+            </div>
 
-                <Link className="inline-flex items-center gap-2 rounded-full bg-[#38BDF8] px-6 py-3 text-xs font-bold text-[#070A0F] transition hover:bg-[#7DD3FC]" href="/console">
-                  Enter Operations Console
-                  <ArrowUpRight className="h-4 w-4"/>
-                </Link>
+            <div className="grid grid-cols-1 gap-5 md:grid-cols-3">
+              {/* Card 1: Network Scale */}
+              <div className="rounded-[22px] border border-white/[0.10] bg-[#0D121C] p-6">
+                <div className="flex items-center justify-between">
+                  <Compass className="h-5 w-5 text-[#38BDF8]"/>
+                  <span className="font-mono text-[11px] text-[#7D899D]">
+                    {topology?.inp_file ?? "—"}
+                  </span>
+                </div>
+                <h3 className="mt-4 text-base font-bold text-[#F8FAFC]">
+                  Hydraulic Graph Scale
+                </h3>
+                <dl className="mt-4 divide-y divide-white/[0.06] font-mono text-xs">
+                  <div className="flex justify-between py-2">
+                    <dt className="text-[#7D899D]">Total Pipe Span</dt>
+                    <dd className="tabular-nums text-[#F8FAFC]">
+                      {topology ? `${topology.total_pipe_length_km} km` : "—"}
+                    </dd>
+                  </div>
+                  <div className="flex justify-between py-2">
+                    <dt className="text-[#7D899D]">Pressure Sensors</dt>
+                    <dd className="tabular-nums text-[#F8FAFC]">
+                      {topology ? `${topology.num_sensors} nodes` : "—"}
+                    </dd>
+                  </div>
+                  <div className="flex justify-between py-2">
+                    <dt className="text-[#7D899D]">Graph Connectivity</dt>
+                    <dd className="tabular-nums text-[#34D399]">
+                      {topology ? "Single Component" : "—"}
+                    </dd>
+                  </div>
+                </dl>
               </div>
 
-              <div className="mt-8 grid grid-cols-1 gap-4 md:grid-cols-3">
-                {WORKSPACE_PILLARS.map((item) => {
-                  const Icon = item.icon;
-                  return (
-                    <div
-                      key={item.title}
-                      className="rounded-2xl border border-white/[0.08] bg-[#090D15] p-5"
-                    >
-                      <Icon className={`h-5 w-5 ${item.accent}`} />
-                      <h3 className="mt-3 text-sm font-bold text-[#F8FAFC]">{item.title}</h3>
-                      <p className="mt-1.5 text-xs leading-relaxed text-[#94A3B8]">
-                        {item.detail}
-                      </p>
-                    </div>
-                  );
-                })}
+              {/* Card 2: Blind 2019 Benchmark */}
+              <div className="rounded-[22px] border border-white/[0.10] bg-[#0D121C] p-6">
+                <div className="flex items-center justify-between">
+                  <BarChart3 className="h-5 w-5 text-[#A78BFA]"/>
+                  <span className="font-mono text-[11px] text-[#7D899D]">
+                    2019 Blind Split
+                  </span>
+                </div>
+                <h3 className="mt-4 text-base font-bold text-[#F8FAFC]">
+                  Detector Comparison
+                </h3>
+                <dl className="mt-4 divide-y divide-white/[0.06] font-mono text-xs">
+                  <div className="flex justify-between py-2">
+                    <dt className="text-[#7D899D]">Adaptive Edge-Residual</dt>
+                    <dd className="tabular-nums text-[#34D399]">
+                      {cmp
+                        ? `${(cmp.adaptive_edge_residual.recall_tpr * 100).toFixed(2)}% (${cmp.adaptive_edge_residual.tp}/23)`
+                        : "—"}
+                    </dd>
+                  </div>
+                  <div className="flex justify-between py-2">
+                    <dt className="text-[#7D899D]">Hotelling T² Baseline</dt>
+                    <dd className="tabular-nums text-[#F8FAFC]">
+                      {cmp
+                        ? `${(cmp.adaptive_hotelling_t2.recall_tpr * 100).toFixed(2)}% (${cmp.adaptive_hotelling_t2.tp}/23)`
+                        : "—"}
+                    </dd>
+                  </div>
+                  <div className="flex justify-between py-2">
+                    <dt className="text-[#7D899D]">Static Ablation</dt>
+                    <dd className="tabular-nums text-[#94A3B8]">
+                      {cmp
+                        ? `${(cmp.static_edge_residual_part2a.recall_tpr * 100).toFixed(2)}% (${cmp.static_edge_residual_part2a.tp}/23)`
+                        : "—"}
+                    </dd>
+                  </div>
+                </dl>
+              </div>
+
+              {/* Card 3: Security Defense Coverage */}
+              <div className="rounded-[22px] border border-white/[0.10] bg-[#0D121C] p-6">
+                <div className="flex items-center justify-between">
+                  <ShieldAlert className="h-5 w-5 text-[#F472B6]"/>
+                  <span className="font-mono text-[11px] text-[#7D899D]">
+                    STRIDE Model
+                  </span>
+                </div>
+                <h3 className="mt-4 text-base font-bold text-[#F8FAFC]">
+                  Ingestion Defense Layers
+                </h3>
+                <dl className="mt-4 divide-y divide-white/[0.06] font-mono text-xs">
+                  <div className="flex justify-between py-2">
+                    <dt className="text-[#7D899D]">Auth &amp; Replay Guards</dt>
+                    <dd className="tabular-nums text-[#F8FAFC]">
+                      {scenarios.length > 0 ? `${authReplayCount} rules` : "—"}
+                    </dd>
+                  </div>
+                  <div className="flex justify-between py-2">
+                    <dt className="text-[#7D899D]">Physics &amp; Spoof Guards</dt>
+                    <dd className="tabular-nums text-[#F8FAFC]">
+                      {scenarios.length > 0 ? `${physicsSpoofCount} rules` : "—"}
+                    </dd>
+                  </div>
+                  <div className="flex justify-between py-2">
+                    <dt className="text-[#7D899D]">Signature Scheme</dt>
+                    <dd className="tabular-nums text-[#38BDF8]">HMAC-SHA256</dd>
+                  </div>
+                </dl>
               </div>
             </div>
           </div>
         </section>
       </main>
+
+      <ShowcaseFooter evaluation={evaluation} topology={topology} />
     </div>
   );
 }

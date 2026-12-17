@@ -18,8 +18,13 @@ from src.config import Settings, get_settings
 from src.data.graph_loader import load_network_graph
 from src.messaging.rabbitmq import RabbitMQJsonConsumer
 from src.routing.dijkstra import RepairDispatchRouter
+from src.routing.isolation import ValveIsolationSolver
 from src.services.replayer import ScadaReplayer
-from src.storage.postgres import AuditRepository, PostgresRepository
+from src.storage.postgres import (
+    AuditRepository,
+    InMemoryAuditRepository,
+    PostgresRepository,
+)
 
 
 class WebSocketHub:
@@ -129,11 +134,22 @@ def create_alerting_app(
     settings: Settings | None = None,
     repository: AuditRepository | None = None,
     enable_broker_consumers: bool = True,
+    enable_rabbitmq: bool = True,
 ) -> FastAPI:
     """Factory creating the Alerting & Dashboard API FastAPI app with optional test injection."""
+    if not enable_rabbitmq:
+        enable_broker_consumers = False
+
     cfg = settings or get_settings()
-    repo: AuditRepository = repository or PostgresRepository(cfg.postgres_dsn)
+    if repository is not None:
+        repo: AuditRepository = repository
+    elif not enable_rabbitmq:
+        repo = InMemoryAuditRepository()
+    else:
+        repo = PostgresRepository(cfg.postgres_dsn)
+
     topology, router = build_topology_payload(cfg)
+    isolation_solver = ValveIsolationSolver(router.graph)
     hub = WebSocketHub()
 
     state: dict[str, Any] = {
@@ -214,6 +230,60 @@ def create_alerting_app(
     app.state.handle_alert_message = handle_alert_message
     app.state.handle_live_frame_message = handle_live_frame_message
     app.state.hub = hub
+    app.state.router = router
+    app.state.isolation_solver = isolation_solver
+    app.state.store = repo
+
+    def record_alert_for_test(link_id: str, score: float = 12.55) -> dict[str, Any]:
+        from datetime import timezone
+        now = datetime.now(timezone.utc)
+        return repo.record_alert(
+            detected_at_utc=now,
+            reading_timestamp=now,
+            detector_name="test_detector",
+            flagged_link_id=link_id,
+            score=score,
+            route={},
+        )
+    app.state.record_alert_for_test = record_alert_for_test
+
+    def _find_alert(alert_id: int) -> dict[str, Any] | None:
+        if hasattr(repo, "_alerts"):
+            for a in getattr(repo, "_alerts"):
+                if a["id"] == int(alert_id):
+                    return dict(a)
+            return None
+        if hasattr(repo, "_connect"):
+            try:
+                with getattr(repo, "_connect")() as conn:
+                    with conn.cursor() as cur:
+                        cur.execute(
+                            """
+                            SELECT id, detected_at_utc, reading_timestamp, detector_name,
+                                   flagged_link_id, score, route_json, acknowledged
+                            FROM leak_alerts
+                            WHERE id = %s
+                            """,
+                            (int(alert_id),),
+                        )
+                        row = cur.fetchone()
+                        if row:
+                            return {
+                                "id": row[0],
+                                "detected_at_utc": row[1].isoformat() if hasattr(row[1], "isoformat") else str(row[1]),
+                                "reading_timestamp": row[2].isoformat() if hasattr(row[2], "isoformat") else str(row[2]),
+                                "detector_name": row[3],
+                                "flagged_link_id": row[4],
+                                "score": float(row[5]),
+                                "route": row[6] if isinstance(row[6], dict) else json.loads(row[6]),
+                                "acknowledged": bool(row[7]),
+                            }
+            except Exception:
+                pass
+        for a in repo.list_alerts(limit=500):
+            if a["id"] == int(alert_id):
+                return a
+        return None
 
     @app.get("/health")
     async def health() -> dict[str, Any]:
@@ -270,6 +340,95 @@ def create_alerting_app(
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {"route": route.to_dict()}
+
+    @app.get("/api/v1/network/isolation/{link_id}")
+    async def get_network_isolation(
+        link_id: str,
+        pressure_m: float | None = Query(default=None),
+        leak_diameter_mm: float = Query(default=20.0),
+        elapsed_hours: float = Query(default=1.0),
+        tariff_inr_per_m3: float = Query(default=25.0),
+    ) -> dict[str, Any]:
+        if pressure_m is not None:
+            pressure_head = pressure_m
+            pressure_source = "user_param"
+        else:
+            pressure_source = "nominal_default"
+            pressure_head = 40.0
+            latest = state.get("latest_frame")
+            if latest and isinstance(latest, dict) and "node_pressures" in latest:
+                np_data = latest["node_pressures"]
+                edge_nodes = isolation_solver.edge_to_nodes.get(link_id)
+                if edge_nodes is not None:
+                    u, v = edge_nodes
+                    if isinstance(np_data, dict) and u in np_data and v in np_data:
+                        pressure_head = (float(np_data[u]) + float(np_data[v])) / 2.0
+                        pressure_source = "live_frame"
+                    elif isinstance(np_data, (list, tuple)) and hasattr(router, "node_ids"):
+                        try:
+                            u_idx = router.node_ids.index(u)
+                            v_idx = router.node_ids.index(v)
+                            pressure_head = (float(np_data[u_idx]) + float(np_data[v_idx])) / 2.0
+                            pressure_source = "live_frame"
+                        except (ValueError, IndexError):
+                            pass
+
+        try:
+            impact = isolation_solver.analyze_leak_impact(
+                link_id,
+                pressure_head_m=pressure_head,
+                leak_diameter_mm=leak_diameter_mm,
+                elapsed_hours=elapsed_hours,
+                tariff_inr_per_m3=tariff_inr_per_m3,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+        return {"link_id": link_id, "pressure_source": pressure_source, **impact}
+
+    @app.get("/api/v1/alerts/{alert_id}/isolation")
+    async def get_alert_isolation(
+        alert_id: int,
+        leak_diameter_mm: float = Query(default=20.0),
+        elapsed_hours: float = Query(default=1.0),
+        tariff_inr_per_m3: float = Query(default=25.0),
+    ) -> dict[str, Any]:
+        alert = _find_alert(alert_id)
+        if alert is None:
+            raise HTTPException(status_code=404, detail=f"Leak alert {alert_id} not found.")
+
+        flagged_link = alert["flagged_link_id"]
+        pressure_head = 40.0
+        latest = state.get("latest_frame")
+        if latest and isinstance(latest, dict) and "node_pressures" in latest:
+            np_data = latest["node_pressures"]
+            edge_nodes = isolation_solver.edge_to_nodes.get(flagged_link)
+            if edge_nodes is not None:
+                u, v = edge_nodes
+                if isinstance(np_data, dict) and u in np_data and v in np_data:
+                    pressure_head = (float(np_data[u]) + float(np_data[v])) / 2.0
+
+        try:
+            impact = isolation_solver.analyze_leak_impact(
+                flagged_link,
+                pressure_head_m=pressure_head,
+                leak_diameter_mm=leak_diameter_mm,
+                elapsed_hours=elapsed_hours,
+                tariff_inr_per_m3=tariff_inr_per_m3,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+        return {
+            "alert_id": alert_id,
+            "flagged_link_id": flagged_link,
+            "score": alert["score"],
+            **impact,
+        }
 
     @app.get("/api/v1/evaluation/report")
     async def get_evaluation_report() -> dict[str, Any]:

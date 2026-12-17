@@ -6,6 +6,7 @@ import argparse
 import asyncio
 import json
 import sys
+from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime, timezone
 from typing import Any
 from uuid import uuid4
@@ -98,6 +99,81 @@ class ScadaReplayer:
             "first_reading_timestamp": str(slice_df.index[0]) if not slice_df.empty else None,
             "last_reading_timestamp": str(slice_df.index[-1]) if not slice_df.empty else None,
         }
+
+
+def build_signed_packet(
+    pressures: Mapping[str, float],
+    gateway_id: str,
+    secret: str,
+    reading_timestamp_utc: str | None = None,
+    nonce: str | None = None,
+) -> dict[str, Any]:
+    """Build and HMAC-sign a telemetry packet dict matching Ingestion API schema."""
+    now_utc = datetime.now(timezone.utc)
+    if reading_timestamp_utc is not None:
+        r_dt = pd.Timestamp(reading_timestamp_utc).to_pydatetime()
+    else:
+        r_dt = now_utc
+    n = nonce if nonce is not None else f"pkt-{uuid4().hex}"
+    envelope = make_valid_envelope(
+        secret=secret,
+        gateway_id=gateway_id,
+        sent_at_utc=now_utc,
+        nonce=n,
+        reading_timestamp=r_dt,
+        pressures={k: float(v) for k, v in pressures.items()},
+    )
+    return envelope.model_dump(mode="json")
+
+
+build_signed_telemetry_packet = build_signed_packet
+
+
+async def _async_stream_custom_frames(
+    frames: Sequence[Mapping[str, Any]],
+    submit_fn: Callable[[dict[str, Any]], Any],
+    gateway_id: str,
+    secret: str,
+) -> int:
+    submitted = 0
+    for frame in frames:
+        ts = str(frame.get("timestamp_utc", datetime.now(timezone.utc).isoformat()))
+        pressures = frame.get("pressures", {})
+        pkt = build_signed_packet(
+            pressures=pressures,
+            gateway_id=gateway_id,
+            secret=secret,
+            reading_timestamp_utc=ts,
+            nonce=f"custom-{uuid4().hex}",
+        )
+        res = submit_fn(pkt)
+        if asyncio.iscoroutine(res):
+            await res
+        submitted += 1
+    return submitted
+
+
+def stream_custom_frames(
+    frames: Sequence[Mapping[str, Any]],
+    submit_fn: Callable[[dict[str, Any]], Any],
+    gateway_id: str,
+    secret: str,
+) -> int:
+    """Sign and submit custom simulated frames sequentially."""
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        loop = None
+
+    if loop and loop.is_running():
+        # Running inside async event loop: create a task or run in executor
+        import concurrent.futures
+        with concurrent.futures.ThreadPoolExecutor() as pool:
+            return pool.submit(
+                asyncio.run,
+                _async_stream_custom_frames(frames, submit_fn, gateway_id, secret),
+            ).result()
+    return asyncio.run(_async_stream_custom_frames(frames, submit_fn, gateway_id, secret))
 
 
 def main() -> int:

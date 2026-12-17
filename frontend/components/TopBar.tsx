@@ -23,6 +23,7 @@ const NAV_ITEMS: { id: DashboardTab; label: string }[] = [
   { id: "live", label: "Live Map" },
   { id: "scorecard", label: "Scorecard" },
   { id: "security", label: "Security" },
+  { id: "simulation", label: "Simulation" },
 ];
 
 export default function TopBar({

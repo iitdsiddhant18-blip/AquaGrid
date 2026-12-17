@@ -1,17 +1,22 @@
 import { describe, expect, it } from "vitest";
 import { normalizeBaseUrl } from "@/lib/config";
 import {
+  applyCameraTransform,
   buildScreenCoordMap,
+  clampCameraPan,
   computeViewportTransform,
+  DEFAULT_CAMERA,
   findNearestEdge,
+  invertCameraTransform,
   pointToSegmentDistance,
   pressureColor,
   residualColor,
   worldToScreen,
+  zoomCameraAtPoint,
 } from "@/lib/mapMath";
 import type { NetworkEdge, NetworkNode } from "@/lib/types";
 
-describe("mapMath & frontend config", () => {
+describe("mapMath, smooth zoom/pan camera & frontend config", () => {
   it("projects world bounds into canvas with preserved aspect ratio and flipped Y-axis", () => {
     const vp = computeViewportTransform(
       { min_x: 0, max_x: 200, min_y: 0, max_y: 100 },
@@ -22,7 +27,6 @@ describe("mapMath & frontend config", () => {
     const [blX, blY] = worldToScreen(0, 0, vp);
     const [trX, trY] = worldToScreen(200, 100, vp);
 
-    // North (higher world Y) must render higher on screen (smaller canvas Y)
     expect(trY).toBeLessThan(blY);
     expect(blX).toBeLessThan(trX);
     expect(blX).toBeGreaterThanOrEqual(20);
@@ -62,7 +66,6 @@ describe("mapMath & frontend config", () => {
     const hit = findNearestEdge(midX, midY + 4, edges, coords, 8);
     expect(hit?.link_id).toBe("p1");
 
-    // Deliberately click far from both pipes -> MUST return null
     const miss = findNearestEdge(midX, midY - 60, edges, coords, 8);
     expect(miss).toBeNull();
   });
@@ -82,6 +85,45 @@ describe("mapMath & frontend config", () => {
     );
     expect(() => normalizeBaseUrl("   ", "NEXT_PUBLIC_ALERTING_API_URL")).toThrow(
       /NEXT_PUBLIC_ALERTING_API_URL/
+    );
+  });
+
+  it("keeps the exact map point under the mouse cursor pinned during smooth wheel zoom", () => {
+    const cursorX = 320;
+    const cursorY = 190;
+    const zoomed = zoomCameraAtPoint(DEFAULT_CAMERA, cursorX, cursorY, 2.0, 900, 580, 1, 8);
+    expect(zoomed.zoom).toBeCloseTo(2.0, 6);
+
+    // Base point that was under cursor at zoom=1 is (320, 190); after zoom=2 it must stay at (320, 190)
+    const [afterX, afterY] = applyCameraTransform(cursorX, cursorY, zoomed);
+    expect(afterX).toBeCloseTo(cursorX, 4);
+    expect(afterY).toBeCloseTo(cursorY, 4);
+  });
+
+  it("clamps zoom within [minZoom, maxZoom] and snaps pan back to origin at 100%", () => {
+    const maxZoomed = zoomCameraAtPoint(DEFAULT_CAMERA, 450, 290, 50, 900, 580, 1, 8);
+    expect(maxZoomed.zoom).toBe(8);
+
+    const resetOut = zoomCameraAtPoint(maxZoomed, 450, 290, 0.01, 900, 580, 1, 8);
+    expect(resetOut).toEqual({ zoom: 1, panX: 0, panY: 0 });
+  });
+
+  it("inverts camera transforms accurately and clamps extreme drag pan offsets", () => {
+    const cam = { zoom: 3.0, panX: -240, panY: -120 };
+    const [sx, sy] = applyCameraTransform(200, 150, cam);
+    const [bx, by] = invertCameraTransform(sx, sy, cam);
+    expect(bx).toBeCloseTo(200, 6);
+    expect(by).toBeCloseTo(150, 6);
+
+    const bounded = clampCameraPan({ zoom: 3.0, panX: 99999, panY: -99999 }, 900, 580);
+    expect(bounded.panX).toBeLessThan(99999);
+    expect(bounded.panY).toBeGreaterThan(-99999);
+  });
+
+  it("rejects non-positive or non-finite zoom factors cleanly", () => {
+    expect(() => zoomCameraAtPoint(DEFAULT_CAMERA, 100, 100, 0, 900, 580)).toThrow(/positive/i);
+    expect(() => zoomCameraAtPoint(DEFAULT_CAMERA, 100, 100, Number.NaN, 900, 580)).toThrow(
+      /positive/i
     );
   });
 });

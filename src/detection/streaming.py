@@ -3,14 +3,14 @@
 from __future__ import annotations
 
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from datetime import datetime, timezone
 from typing import Any
 
 import numpy as np
 import pandas as pd
 
-from src.config import Settings
+from src.config import Settings, get_settings
 from src.data.graph_loader import load_network_graph
 from src.data.hydraulic_baseline import expand_weekly_baseline, get_verified_day_offset
 from src.detection.calibration import SensorResidualCalibrator, compute_raw_sensor_residuals
@@ -50,6 +50,7 @@ class StreamingEdgeDetector:
         alpha: float,
         historical_calibrated_df: pd.DataFrame | None = None,
         warm_start_enabled: bool = True,
+        min_active_sensors: int = 25,
     ) -> None:
         if not edge_detector.is_fitted:
             raise RuntimeError("EdgeResidualDetector must be fitted before creating StreamingEdgeDetector.")
@@ -68,6 +69,8 @@ class StreamingEdgeDetector:
         self.alpha = float(alpha)
         self.historical_calibrated_df = historical_calibrated_df
         self.warm_start_enabled = bool(warm_start_enabled)
+        self.min_active_sensors = int(min_active_sensors)
+        self.quarantined_sensors: set[str] = set()
 
         self.interpolator = edge_detector.interpolator
         self.sensor_nodes = list(self.interpolator.sensor_nodes)
@@ -99,6 +102,10 @@ class StreamingEdgeDetector:
         self._alerts_emitted: int = 0
         self._last_max_score: float = 0.0
         self._last_top_link_id: str = ""
+
+    @property
+    def sensor_ids(self) -> list[str]:
+        return self.sensor_nodes
 
     @classmethod
     def from_settings(cls, settings: Settings) -> StreamingEdgeDetector:
@@ -169,6 +176,31 @@ class StreamingEdgeDetector:
             alpha=settings.live_detection_alpha,
             historical_calibrated_df=hist_df,
             warm_start_enabled=settings.live_warm_start_enabled,
+            min_active_sensors=getattr(settings, "min_active_sensors", 25),
+        )
+
+    @classmethod
+    def from_artifacts(cls, settings: Settings | None = None) -> StreamingEdgeDetector:
+        return cls.from_settings(settings or get_settings())
+
+    def quarantine_sensors(self, sensor_ids: Iterable[str]) -> dict[str, Any]:
+        requested = self.quarantined_sensors | {str(s) for s in sensor_ids}
+        report = self.interpolator.compute_observability_report(
+            requested,
+            min_sensors=self.min_active_sensors,
+        )
+        self.quarantined_sensors = set(requested)
+        return report
+
+    def restore_sensors(self, sensor_ids: Iterable[str] | None = None) -> dict[str, Any]:
+        if sensor_ids is None:
+            self.quarantined_sensors.clear()
+        else:
+            for sid in sensor_ids:
+                self.quarantined_sensors.discard(str(sid))
+        return self.interpolator.compute_observability_report(
+            self.quarantined_sensors,
+            min_sensors=self.min_active_sensors,
         )
 
     def reset(self) -> None:
@@ -182,6 +214,7 @@ class StreamingEdgeDetector:
         self._alerts_emitted = 0
         self._last_max_score = 0.0
         self._last_top_link_id = ""
+        self.quarantined_sensors.clear()
 
     def status_snapshot(self) -> dict[str, Any]:
         return {
@@ -196,6 +229,9 @@ class StreamingEdgeDetector:
             ),
             "last_max_score": round(self._last_max_score, 4),
             "last_top_link_id": self._last_top_link_id,
+            "quarantined_sensors": sorted(self.quarantined_sensors),
+            "active_sensor_count": len(self.sensor_nodes) - len(self.quarantined_sensors),
+            "degraded_mode": len(self.quarantined_sensors) > 0,
         }
 
     def _day_offset_for_year(self, year: int) -> int:
@@ -235,12 +271,177 @@ class StreamingEdgeDetector:
     def process_frame(
         self,
         reading_timestamp: datetime | str | pd.Timestamp,
-        pressures: dict[str, float],
+        pressures: dict[str, float] | None = None,
+        *,
+        sensor_pressures: dict[str, float] | None = None,
+        quarantined_sensors: Iterable[str] | None = None,
     ) -> dict[str, Any]:
-        """Process one validated 33-sensor telemetry frame and return live frame + any emitted alerts."""
-        missing = [s for s in self.sensor_nodes if s not in pressures]
-        if missing:
-            raise ValueError(f"Incoming telemetry frame missing required sensors: {missing[:5]}")
+        """Process one telemetry frame and return live frame + any emitted alerts."""
+        if pressures is None and sensor_pressures is not None:
+            pressures = sensor_pressures
+        if pressures is None:
+            raise ValueError("pressures must be provided.")
+
+        effective_quarantined = self.quarantined_sensors | {
+            str(s) for s in (quarantined_sensors or ())
+        }
+
+        # Case A: Strict full-sensor mode (zero quarantine)
+        if not effective_quarantined:
+            missing = [s for s in self.sensor_nodes if s not in pressures]
+            if missing:
+                raise ValueError(f"Incoming telemetry frame missing required sensors: {missing[:5]}")
+            for s in self.sensor_nodes:
+                val = pressures[s]
+                if not np.isfinite(float(val)):
+                    raise ValueError(f"Non-finite sensor reading for '{s}': {val}")
+
+            ts_naive = _naive_utc_timestamp(reading_timestamp)
+            if pd.isna(ts_naive):
+                raise ValueError(f"Invalid reading_timestamp: {reading_timestamp!r}")
+
+            self._maybe_warm_start(ts_naive)
+
+            offset = self._day_offset_for_year(int(ts_naive.year))
+            ts_idx = pd.DatetimeIndex([ts_naive])
+
+            expected_all = expand_weekly_baseline(
+                weekly_baseline=self._baseline_all_nodes,
+                timestamps=ts_idx,
+                timestep_minutes=self.timestep_minutes,
+                day_offset=offset,
+            )
+            expected_all_vec = expected_all.iloc[0].to_numpy(dtype=np.float64)
+            expected_sensors_vec = expected_all[self.sensor_nodes].iloc[0].to_numpy(dtype=np.float64)
+            obs_vec = np.array([float(pressures[s]) for s in self.sensor_nodes], dtype=np.float64)
+
+            raw_res_vec = expected_sensors_vec - obs_vec
+            raw_df = pd.DataFrame([raw_res_vec], index=ts_idx, columns=self.sensor_nodes)
+            calib_vec = self.calibrator.transform(raw_df, day_offset=offset).iloc[0].to_numpy(
+                dtype=np.float64
+            )
+
+            self._buffer.append(calib_vec)
+            self._step_counter += 1
+            self._frames_processed += 1
+            self._last_reading_ts = ts_naive
+
+            is_warm = len(self._buffer) >= self.buffer_capacity
+            max_score = 0.0
+            top_link_id = ""
+            top_suspects: list[dict[str, Any]] = []
+            emitted_alerts: list[dict[str, Any]] = []
+
+            if is_warm:
+                buf_arr = np.asarray(self._buffer, dtype=np.float64)
+                base_mean = np.mean(buf_arr[: self.base_steps], axis=0)
+                short_mean = np.mean(buf_arr[self.base_steps :], axis=0)
+                delta_s = short_mean - base_mean
+
+                e_vec = self.interpolator.edge_operator @ delta_s
+                z_vec = np.abs(e_vec - self._edge_median) * self._inv_scale
+                if self.detector.require_positive_drop:
+                    mid_drop = self.interpolator.edge_midpoint_operator @ delta_s
+                    z_vec = np.where(mid_drop > 0.0, z_vec, 0.0)
+
+                top5_idx = np.argsort(-z_vec)[:5]
+                for idx_np in top5_idx:
+                    i = int(idx_np)
+                    if z_vec[i] > 0.0:
+                        top_suspects.append(
+                            {"link_id": self.edge_ids[i], "score": round(float(z_vec[i]), 4)}
+                        )
+
+                best_idx = int(top5_idx[0])
+                max_score = float(z_vec[best_idx])
+                top_link_id = self.edge_ids[best_idx] if max_score > 0.0 else ""
+
+                exceed = z_vec > self.alpha
+                if not np.any(exceed):
+                    self._run_counts.fill(0)
+                else:
+                    self._run_counts = np.where(exceed, self._run_counts + 1, 0)
+                    ready = np.flatnonzero(self._run_counts >= self.detector.persistence_steps)
+                    if ready.size > 0:
+                        self._recent_alerts = [
+                            (t_prev, link_prev)
+                            for t_prev, link_prev in self._recent_alerts
+                            if (self._step_counter - t_prev) < self.cooldown_steps
+                        ]
+                        ordered = ready[np.argsort(-z_vec[ready])]
+                        detected_now = datetime.now(timezone.utc).isoformat()
+                        for e_idx_np in ordered:
+                            cand_link = self.edge_ids[int(e_idx_np)]
+                            suppressed = any(
+                                self.pipe_distance_fn(cand_link, prev_link) <= self.cooldown_radius_m
+                                for _, prev_link in self._recent_alerts
+                            )
+                            if not suppressed:
+                                route = self.router.route_to_link(cand_link)
+                                alert_payload = {
+                                    "detected_at_utc": detected_now,
+                                    "reading_timestamp": ts_naive.tz_localize("UTC").isoformat(),
+                                    "detector_name": "adaptive_edge_residual",
+                                    "flagged_link_id": cand_link,
+                                    "score": round(float(z_vec[int(e_idx_np)]), 4),
+                                    "route": route.to_dict(),
+                                }
+                                emitted_alerts.append(alert_payload)
+                                self._recent_alerts.append((self._step_counter, cand_link))
+                                self._alerts_emitted += 1
+
+                node_residuals = self.interpolator.reconstruct_nodes(delta_s)
+            else:
+                node_residuals = self.interpolator.reconstruct_nodes(calib_vec)
+
+            est_node_pressures = expected_all_vec - self.interpolator.reconstruct_nodes(raw_res_vec)
+
+            self._last_max_score = max_score
+            self._last_top_link_id = top_link_id
+
+            live_frame = {
+                "reading_timestamp": ts_naive.tz_localize("UTC").isoformat(),
+                "processed_at_utc": datetime.now(timezone.utc).isoformat(),
+                "is_warm": is_warm,
+                "alpha": self.alpha,
+                "max_score": round(max_score, 4),
+                "top_link_id": top_link_id,
+                "alert_triggered": len(emitted_alerts) > 0,
+                "top_suspects": top_suspects,
+                "sensor_pressures": {s: round(float(pressures[s]), 3) for s in self.sensor_nodes},
+                "sensor_residuals": {
+                    s: round(float(calib_vec[i]), 4) for i, s in enumerate(self.sensor_nodes)
+                },
+                "node_residuals": [round(float(v), 4) for v in node_residuals.tolist()],
+                "node_pressures": [round(float(v), 2) for v in est_node_pressures.tolist()],
+                "degraded_mode": False,
+                "active_sensor_count": len(self.sensor_nodes),
+                "quarantined_sensors": [],
+                "observability_ratio": 1.0,
+            }
+            res = dict(live_frame)
+            res["frame"] = live_frame
+            res["alerts"] = emitted_alerts
+            return res
+
+        # Case B: Degraded mode with quarantined sensors
+        unknown_q = [s for s in effective_quarantined if s not in self.sensor_nodes]
+        if unknown_q:
+            raise ValueError(f"Unknown quarantined sensors: {unknown_q}")
+
+        active_sensors = [s for s in self.sensor_nodes if s not in effective_quarantined]
+        if len(active_sensors) < self.min_active_sensors:
+            raise ValueError(
+                f"Active sensor count {len(active_sensors)} is below minimum {self.min_active_sensors}"
+            )
+
+        missing_active = [s for s in active_sensors if s not in pressures]
+        if missing_active:
+            raise ValueError(f"Incoming telemetry frame missing active sensors: {missing_active[:5]}")
+        for s in active_sensors:
+            val = pressures[s]
+            if not np.isfinite(float(val)):
+                raise ValueError(f"Non-finite active sensor reading for '{s}': {val}")
 
         ts_naive = _naive_utc_timestamp(reading_timestamp)
         if pd.isna(ts_naive):
@@ -259,13 +460,19 @@ class StreamingEdgeDetector:
         )
         expected_all_vec = expected_all.iloc[0].to_numpy(dtype=np.float64)
         expected_sensors_vec = expected_all[self.sensor_nodes].iloc[0].to_numpy(dtype=np.float64)
-        obs_vec = np.array([float(pressures[s]) for s in self.sensor_nodes], dtype=np.float64)
 
-        raw_res_vec = expected_sensors_vec - obs_vec
+        raw_res_vec = np.zeros(len(self.sensor_nodes), dtype=np.float64)
+        for i, s in enumerate(self.sensor_nodes):
+            if s in active_sensors:
+                raw_res_vec[i] = expected_sensors_vec[i] - float(pressures[s])
+
         raw_df = pd.DataFrame([raw_res_vec], index=ts_idx, columns=self.sensor_nodes)
         calib_vec = self.calibrator.transform(raw_df, day_offset=offset).iloc[0].to_numpy(
             dtype=np.float64
         )
+        for i, s in enumerate(self.sensor_nodes):
+            if s in effective_quarantined:
+                calib_vec[i] = 0.0
 
         self._buffer.append(calib_vec)
         self._step_counter += 1
@@ -278,17 +485,31 @@ class StreamingEdgeDetector:
         top_suspects: list[dict[str, Any]] = []
         emitted_alerts: list[dict[str, Any]] = []
 
+        obs_report = self.interpolator.compute_observability_report(
+            effective_quarantined, min_sensors=self.min_active_sensors
+        )
+        dynamic_op = self.interpolator._get_resilience().get_operator(
+            active_sensors, min_sensors=self.min_active_sensors
+        )
+        dynamic_obs_mask = dynamic_op.observable_edge_mask
+
         if is_warm:
             buf_arr = np.asarray(self._buffer, dtype=np.float64)
             base_mean = np.mean(buf_arr[: self.base_steps], axis=0)
             short_mean = np.mean(buf_arr[self.base_steps :], axis=0)
             delta_s = short_mean - base_mean
+            for i, s in enumerate(self.sensor_nodes):
+                if s in effective_quarantined:
+                    delta_s[i] = 0.0
 
             e_vec = self.interpolator.edge_operator @ delta_s
             z_vec = np.abs(e_vec - self._edge_median) * self._inv_scale
             if self.detector.require_positive_drop:
                 mid_drop = self.interpolator.edge_midpoint_operator @ delta_s
                 z_vec = np.where(mid_drop > 0.0, z_vec, 0.0)
+
+            # Mask newly unobservable / blind edges so they never fire false alarms
+            z_vec = np.where(dynamic_obs_mask, z_vec, 0.0)
 
             top5_idx = np.argsort(-z_vec)[:5]
             for idx_np in top5_idx:
@@ -336,11 +557,24 @@ class StreamingEdgeDetector:
                             self._recent_alerts.append((self._step_counter, cand_link))
                             self._alerts_emitted += 1
 
-            node_residuals = self.interpolator.reconstruct_nodes(delta_s)
+            active_delta_dict = {
+                s: float(delta_s[i]) for i, s in enumerate(self.sensor_nodes) if s in active_sensors
+            }
+            node_residuals, _ = self.interpolator.interpolate_partial(
+                active_delta_dict, min_sensors=self.min_active_sensors
+            )
         else:
-            node_residuals = self.interpolator.reconstruct_nodes(calib_vec)
+            active_calib_dict = {
+                s: float(calib_vec[i]) for i, s in enumerate(self.sensor_nodes) if s in active_sensors
+            }
+            node_residuals, _ = self.interpolator.interpolate_partial(
+                active_calib_dict, min_sensors=self.min_active_sensors
+            )
 
-        est_node_pressures = expected_all_vec - self.interpolator.reconstruct_nodes(raw_res_vec)
+        active_pressures_dict = {s: float(pressures[s]) for s in active_sensors}
+        est_node_pressures, _ = self.interpolator.interpolate_partial(
+            active_pressures_dict, min_sensors=self.min_active_sensors
+        )
 
         self._last_max_score = max_score
         self._last_top_link_id = top_link_id
@@ -354,14 +588,23 @@ class StreamingEdgeDetector:
             "top_link_id": top_link_id,
             "alert_triggered": len(emitted_alerts) > 0,
             "top_suspects": top_suspects,
-            "sensor_pressures": {s: round(float(pressures[s]), 3) for s in self.sensor_nodes},
+            "sensor_pressures": {s: round(float(pressures[s]), 3) for s in active_sensors},
             "sensor_residuals": {
-                s: round(float(calib_vec[i]), 4) for i, s in enumerate(self.sensor_nodes)
+                s: round(float(calib_vec[i]), 4)
+                for i, s in enumerate(self.sensor_nodes)
+                if s in active_sensors
             },
             "node_residuals": [round(float(v), 4) for v in node_residuals.tolist()],
             "node_pressures": [round(float(v), 2) for v in est_node_pressures.tolist()],
+            "degraded_mode": True,
+            "active_sensor_count": len(active_sensors),
+            "quarantined_sensors": sorted(effective_quarantined),
+            "observability_ratio": float(obs_report["observability_ratio"]),
         }
-        return {
-            "frame": live_frame,
-            "alerts": emitted_alerts,
-        }
+        res = dict(live_frame)
+        res["frame"] = live_frame
+        res["alerts"] = emitted_alerts
+        return res
+
+
+StreamingDetector = StreamingEdgeDetector

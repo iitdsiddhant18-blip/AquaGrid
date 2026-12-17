@@ -277,7 +277,7 @@ export default function SecurityPanel({ sensorIds }: SecurityPanelProps) {
           </div>
         </div>
 
-        <div data-lenis-prevent className="max-h-[400px] overflow-auto">
+        <div data-lenis-prevent className="no-scrollbar max-h-[400px] overflow-auto">
           <table className="w-full text-left font-mono text-xs">
             <thead className="sticky top-0 border-b border-[#EFECE4] bg-[#F7F4EE] text-[11px] text-[#6F6A63]">
               <tr>

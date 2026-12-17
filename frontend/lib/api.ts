@@ -1,16 +1,21 @@
 import { getFrontendConfig } from "@/lib/config";
 import type {
   AlertsResponse,
+  BurstCatalogResponse,
   DispatchRoute,
   EvaluationReport,
   LeakAlert,
+  LeakImpactResponse,
   LiveFrame,
   NetworkTopology,
+  ObservabilityReport,
   SecurityAuditLog,
   SecurityAuditSummary,
   ServiceHealthMap,
   TamperDemoResponse,
   TamperScenarioInfo,
+  WhatIfRequest,
+  WhatIfSummary,
 } from "@/lib/types";
 
 async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
@@ -64,17 +69,89 @@ export async function fetchDispatchRoute(linkId: string): Promise<DispatchRoute>
   return data.route;
 }
 
-export async function triggerBurstReplay(): Promise<{
+export async function triggerBurstReplay(params?: {
+  scenario_link_id?: string;
+  start_step?: number;
+  limit?: number;
+  delay_ms?: number;
+}): Promise<{
   started: boolean;
   reason?: string;
   start_step?: number;
   limit?: number;
 }> {
-  const { detectionApiUrl, alertingApiUrl } = getFrontendConfig();
+  const { detectionApiUrl, alertingApiUrl, ingestionApiUrl } = getFrontendConfig();
+  if (params?.scenario_link_id) {
+    return fetchJson(`${ingestionApiUrl}/api/v1/replay/burst`, {
+      method: "POST",
+      body: JSON.stringify(params),
+    });
+  }
   await fetchJson(`${detectionApiUrl}/api/v1/detector/reset`, { method: "POST" });
   return fetchJson(`${alertingApiUrl}/api/v1/replay/start`, {
     method: "POST",
-    body: JSON.stringify({}),
+    body: JSON.stringify(params ?? {}),
+  });
+}
+
+export async function fetchObservability(
+  dropped?: string[]
+): Promise<ObservabilityReport> {
+  const { detectionApiUrl } = getFrontendConfig();
+  const query = dropped && dropped.length > 0 ? `?dropped=${dropped.join(",")}` : "";
+  return fetchJson<ObservabilityReport>(
+    `${detectionApiUrl}/api/v1/detector/observability${query}`
+  );
+}
+
+export async function updateSensorQuarantine(payload: {
+  quarantine?: string[];
+  restore?: string[];
+  restore_all?: boolean;
+}): Promise<ObservabilityReport> {
+  const { detectionApiUrl } = getFrontendConfig();
+  return fetchJson<ObservabilityReport>(
+    `${detectionApiUrl}/api/v1/detector/quarantine`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }
+  );
+}
+
+export async function fetchLinkIsolation(
+  linkId: string,
+  params?: {
+    pressure_m?: number;
+    leak_diameter_mm?: number;
+    elapsed_hours?: number;
+    tariff_inr_per_m3?: number;
+  }
+): Promise<LeakImpactResponse> {
+  const { alertingApiUrl } = getFrontendConfig();
+  const searchParams = new URLSearchParams();
+  if (params?.pressure_m !== undefined) searchParams.set("pressure_m", String(params.pressure_m));
+  if (params?.leak_diameter_mm !== undefined) searchParams.set("leak_diameter_mm", String(params.leak_diameter_mm));
+  if (params?.elapsed_hours !== undefined) searchParams.set("elapsed_hours", String(params.elapsed_hours));
+  if (params?.tariff_inr_per_m3 !== undefined) searchParams.set("tariff_inr_per_m3", String(params.tariff_inr_per_m3));
+  const qs = searchParams.toString();
+  return fetchJson<LeakImpactResponse>(
+    `${alertingApiUrl}/api/v1/network/isolation/${encodeURIComponent(linkId)}${qs ? `?${qs}` : ""}`
+  );
+}
+
+export async function fetchBurstCatalog(): Promise<BurstCatalogResponse> {
+  const { ingestionApiUrl } = getFrontendConfig();
+  return fetchJson<BurstCatalogResponse>(`${ingestionApiUrl}/api/v1/replay/catalog`);
+}
+
+export async function runWhatIfSimulation(
+  payload: WhatIfRequest
+): Promise<WhatIfSummary> {
+  const { ingestionApiUrl } = getFrontendConfig();
+  return fetchJson<WhatIfSummary>(`${ingestionApiUrl}/api/v1/simulate/whatif`, {
+    method: "POST",
+    body: JSON.stringify(payload),
   });
 }
 
